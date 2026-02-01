@@ -40,6 +40,9 @@ func init() {
 		panic(err)
 	}
 
+	// Seed test data (only creates if not exists)
+	seedData()
+
 	fmt.Println("Connected to database and migrated")
 }
 
