@@ -4,13 +4,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	_ "github.com/lib/pq"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
-
-	_ "github.com/lib/pq"
 )
 
 type FlagData struct {
@@ -45,21 +46,22 @@ type PatchEventData struct {
 	}
 */
 //var flagStore = make(map[string]map[string]bool)
-var db *sql.DB
+var db *gorm.DB
 
 func init() {
-	var databaseUrl = os.Getenv("DATABASE_URL")
 	var err error
-	db, err = sql.Open("postgres", databaseUrl)
+	db, err = gorm.Open(postgres.Open(os.Getenv("DATABASE_URL")), &gorm.Config{})
 	if err != nil {
 		panic(err)
 	}
-	// Verify connection actually works
-	err = db.Ping()
+
+	// AutoMigrate creates/updates tables based on your structs
+	err = db.AutoMigrate(&Organization{}, &ApiKey{}, &Flag{})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("Connected to database")
+
+	fmt.Println("Connected to database and migrated")
 }
 
 // This is a classic fan-out pattern: one producer (the /flags handler) broadcasts to many consumers (connected /stream clients).
@@ -99,7 +101,15 @@ func main() {
 			return
 		}
 		// Update the "database" (currently just in-memory cache)
-		flagStore[orgId][patchData.Name] = patchData.Enabled
+		var _, errorUpdateFlag = db.Exec(
+			"INSERT INTO flags (name, enabled, org_id) "+
+				"VALUES ($1, $2, $3) "+
+				"ON CONFLICT (org_id, name) DO UPDATE SET enabled = $2", patchData.Name, patchData.Enabled, orgId)
+		if errorUpdateFlag != nil {
+			fmt.Println("Database error:", errorUpdateFlag)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+			return
+		}
 		// Send the update to all connected /stream clients
 		clientsMu.Lock()
 		for _, clientChan := range clients[orgId] { // Send client channels for that orgId
