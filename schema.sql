@@ -18,7 +18,7 @@ CREATE TABLE flags
 (
     id         UUID PRIMARY KEY,
     name       VARCHAR(255) NOT NULL,
-    value      BOOLEAN      NOT NULL,
+    enabled      BOOLEAN      NOT NULL,
     org_id     UUID         NOT NULL,
     created_at TIMESTAMP DEFAULT NOW(),
     FOREIGN KEY (org_id) REFERENCES organizations (org_id),

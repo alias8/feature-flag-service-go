@@ -44,7 +44,7 @@ type PatchEventData struct {
 	  }
 	}
 */
-var flagStore = make(map[string]map[string]bool)
+//var flagStore = make(map[string]map[string]bool)
 var db *sql.DB
 
 func init() {
@@ -60,14 +60,6 @@ func init() {
 		panic(err)
 	}
 	fmt.Println("Connected to database")
-	//flagStore["orgId1"] = map[string]bool{
-	//	"orgId1_flag1": true,
-	//	"orgId1_flag2": true,
-	//}
-	//flagStore["orgId2"] = map[string]bool{
-	//	"orgId2_flag1": true,
-	//	"orgId2_flag2": true,
-	//}
 }
 
 // This is a classic fan-out pattern: one producer (the /flags handler) broadcasts to many consumers (connected /stream clients).
@@ -127,7 +119,10 @@ func main() {
 		if !ok {
 			return
 		}
-		sendAllFlagDataOnConnect(orgId, w, flusher)
+		var okSendAllFlagDataOnConnect = sendAllFlagDataOnConnect(orgId, w, flusher)
+		if !okSendAllFlagDataOnConnect {
+			return
+		}
 
 		var clientChan = make(chan PatchEventData) // Each connected /stream client gets its own channel
 		clientsMu.Lock()
@@ -182,10 +177,24 @@ func main() {
 	http.ListenAndServe(":8080", nil)
 }
 
-func sendAllFlagDataOnConnect(orgId string, w http.ResponseWriter, flusher http.Flusher) {
+func sendAllFlagDataOnConnect(orgId string, w http.ResponseWriter, flusher http.Flusher) bool {
+	var rows, errorFindFlags = db.Query("SELECT name, enabled FROM flags WHERE org_id = $1", orgId)
+	if errorFindFlags != nil {
+		fmt.Println("Database error:", errorFindFlags) // Log for yourself
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return false
+	}
+	defer rows.Close()
+
 	var flags []FlagData
-	for name, enabled := range flagStore[orgId] {
-		flags = append(flags, FlagData{Name: name, Enabled: enabled})
+	for rows.Next() {
+		var flag FlagData
+		errReadRow := rows.Scan(&flag.Name, &flag.Enabled)
+		if errReadRow != nil {
+			fmt.Println("Error scanning row:", errReadRow)
+			return false
+		}
+		flags = append(flags, flag)
 	}
 	putData := PutEventData{
 		OrgId: orgId,
@@ -195,6 +204,7 @@ func sendAllFlagDataOnConnect(orgId string, w http.ResponseWriter, flusher http.
 	fmt.Fprintf(w, "event: put\n")
 	fmt.Fprintf(w, "data: %s\n\n", jsonBytes)
 	flusher.Flush() // flush AFTER writing
+	return true
 }
 
 func setHeadersGetFlusher(w http.ResponseWriter) (http.Flusher, bool) {
