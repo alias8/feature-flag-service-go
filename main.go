@@ -23,9 +23,8 @@ type PutEventData struct {
 
 // PatchEventData
 //
-//	{"orgId": "uuid-here", "name": "darkMode", "enabled": false}
+//	{"name": "darkMode", "enabled": false}
 type PatchEventData struct {
-	OrgId   string `json:"orgId"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
 }
@@ -79,18 +78,23 @@ func main() {
 
 	/*
 		Client sends a PUT request to /flags with a JSON body like this:
-		{"orgId": "uuid-here", "name": "darkMode", "enabled": true}
+		{"name": "darkMode", "enabled": true}
 	*/
 	http.HandleFunc("/flags", func(w http.ResponseWriter, r *http.Request) {
-		patchData, ok := getPatchEventData(w, r)
+		var orgId, valid = checkAuth(w, r)
+		if !valid {
+
+			return // exit the handler
+		}
+		patchData, ok := getPatchEventData(w, r, orgId)
 		if !ok {
 			return
 		}
 		// Update the "database" (currently just in-memory cache)
-		flagStore[patchData.OrgId][patchData.Name] = patchData.Enabled
+		flagStore[orgId][patchData.Name] = patchData.Enabled
 		// Send the update to all connected /stream clients
 		clientsMu.Lock()
-		for _, clientChan := range clients[patchData.OrgId] { // Send client channels for that orgId
+		for _, clientChan := range clients[orgId] { // Send client channels for that orgId
 			clientChan <- patchData // Send data into a channel (blocks until received)
 		}
 		clientsMu.Unlock()
@@ -189,7 +193,7 @@ func setHeadersGetFlusher(w http.ResponseWriter) (http.Flusher, bool) {
 	return flusher, true
 }
 
-func getPatchEventData(w http.ResponseWriter, r *http.Request) (PatchEventData, bool) {
+func getPatchEventData(w http.ResponseWriter, r *http.Request, orgId string) (PatchEventData, bool) {
 	var patchData PatchEventData
 	if r.Method != http.MethodPatch {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -200,8 +204,8 @@ func getPatchEventData(w http.ResponseWriter, r *http.Request) (PatchEventData, 
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return patchData, false
 	}
-	if flagStore[patchData.OrgId] == nil {
-		flagStore[patchData.OrgId] = make(map[string]bool)
+	if flagStore[orgId] == nil {
+		flagStore[orgId] = make(map[string]bool)
 	}
 	return patchData, true
 }
