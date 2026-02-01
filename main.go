@@ -45,29 +45,33 @@ var flagStore = make(map[string]map[string]bool)
 
 func init() {
 	// init() runs automatically before main()
-	flagStore["550e8400-e29b-41d4-a716-446655440000"] = map[string]bool{
-		"darkMode":    true,
-		"betaFeature": false,
+	flagStore["orgId1"] = map[string]bool{
+		"orgId1_flag1": true,
+		"orgId1_flag2": true,
+	}
+	flagStore["orgId2"] = map[string]bool{
+		"orgId2_flag1": true,
+		"orgId2_flag2": true,
 	}
 }
 
 // This is a classic fan-out pattern: one producer (the /flags handler) broadcasts to many consumers (connected /stream clients).
 func main() {
-	apiTokenSecret := "secret-api-key"
-	// Create a channel that carries PatchEventData
-	var (
-		/*
-				clients is a map of client channels. Using it as a set:
-				  {
-				    channel1 -> true,
-				    channel2 -> true,
-				    channel3 -> true,
-				  }
-			Each key is a unique channel belonging to a connected SSE client
-		*/
-		clients   = make(map[chan PatchEventData]bool)
-		clientsMu sync.Mutex // protects the clients map
-	)
+	/*
+		clients:
+		{
+			"orgId1": [
+				chan1 PatchEventData,
+				chan2 PatchEventData,
+			],
+			"orgId2": [
+				chan3 PatchEventData,
+				chan4 PatchEventData,
+			],
+		}
+	*/
+	var clients = make(map[string][]chan PatchEventData)
+	var clientsMu sync.Mutex // protects the clients map
 
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok"))
@@ -86,33 +90,44 @@ func main() {
 		flagStore[patchData.OrgId][patchData.Name] = patchData.Enabled
 		// Send the update to all connected /stream clients
 		clientsMu.Lock()
-		for clientChan := range clients { // Send to ALL client channels
-			clientChan <- patchData // Send data into channel (blocks until received)
+		for _, clientChan := range clients[patchData.OrgId] { // Send client channels for that orgId
+			clientChan <- patchData // Send data into a channel (blocks until received)
 		}
 		clientsMu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	})
 
 	http.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
-		var orgId = "550e8400-e29b-41d4-a716-446655440000" // todo: get from request
-		if !checkAuth(w, r, apiTokenSecret) {
+		var orgId, valid = checkAuth(w, r)
+		if !valid {
+
 			return // exit the handler
 		}
-		flusher, ok := setHeadersGetFlusher(w)
+		var flusher, ok = setHeadersGetFlusher(w)
 		if !ok {
 			return
 		}
 		sendAllFlagDataOnConnect(orgId, w, flusher)
 
-		clientChan := make(chan PatchEventData) // Each connected /stream client gets its own channel
+		var clientChan = make(chan PatchEventData) // Each connected /stream client gets its own channel
 		clientsMu.Lock()
-		clients[clientChan] = true // Add the current client to the set "clients"
+		clients[orgId] = append(clients[orgId], clientChan) // Add the current client to the array of other clients in this orgId
 		clientsMu.Unlock()
 
 		defer func() {
 			clientsMu.Lock()
 			// Remove clientChan from the set "clients"
-			delete(clients, clientChan)
+			var newSlice []chan PatchEventData
+			for _, item := range clients[orgId] {
+				if item != clientChan {
+					newSlice = append(newSlice, item)
+				}
+			}
+			if len(newSlice) == 0 {
+				delete(clients, orgId)
+			} else {
+				clients[orgId] = newSlice
+			}
 			clientsMu.Unlock()
 			close(clientChan)
 		}()
@@ -130,7 +145,7 @@ func main() {
 				return
 			case patchData := <-clientChan: // Receive data from channel (blocks until data arrives)
 				// Flag update → send patch event
-				jsonBytes, _ := json.Marshal(patchData)
+				var jsonBytes, _ = json.Marshal(patchData)
 				fmt.Fprintf(w, "event: patch\n")
 				fmt.Fprintf(w, "data: %s\n\n", jsonBytes)
 				flusher.Flush()
@@ -180,7 +195,7 @@ func getPatchEventData(w http.ResponseWriter, r *http.Request) (PatchEventData, 
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return patchData, false
 	}
-	err := json.NewDecoder(r.Body).Decode(&patchData)
+	var err = json.NewDecoder(r.Body).Decode(&patchData)
 	if err != nil {
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return patchData, false
@@ -191,16 +206,22 @@ func getPatchEventData(w http.ResponseWriter, r *http.Request) (PatchEventData, 
 	return patchData, true
 }
 
-func checkAuth(w http.ResponseWriter, r *http.Request, secret string) bool {
-	authHeader := r.Header.Get("Authorization")
+func checkAuth(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var authHeader = r.Header.Get("Authorization")
 	if !strings.HasPrefix(authHeader, "Bearer ") {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return false
+		return "", false
 	}
-	token := strings.TrimPrefix(authHeader, "Bearer ")
-	if token != secret { // todo: check token against database with orgId
+	var token = strings.TrimPrefix(authHeader, "Bearer ")
+	// todo: check token against real database with orgId and tokens
+	var DB = map[string]string{
+		"orgId1_token": "orgId1",
+		"orgId2_token": "orgId2",
+	}
+	var orgId, exists = DB[token]
+	if !exists {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return false
+		return "", false
 	}
-	return true
+	return orgId, true
 }
