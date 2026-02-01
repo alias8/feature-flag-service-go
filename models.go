@@ -32,3 +32,18 @@ type Flag struct {
 	// Belongs to relationship
 	Organization Organization `gorm:"foreignKey:OrgID;references:OrgID"`
 }
+
+type FlagData struct {
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+}
+
+type PutEventData struct {
+	OrgId string     `json:"orgId"`
+	Flags []FlagData `json:"flags"`
+}
+
+type PatchEventData struct {
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+}

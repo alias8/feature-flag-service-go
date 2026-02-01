@@ -1,38 +1,17 @@
 package main
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
-	_ "github.com/lib/pq"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
-
-type FlagData struct {
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
-}
-
-// PutEventData
-// {"orgId": "uuid-here", "flags": [{"name": "darkMode", "enabled": true}]}
-type PutEventData struct {
-	OrgId string     `json:"orgId"`
-	Flags []FlagData `json:"flags"`
-}
-
-// PatchEventData
-//
-//	{"name": "darkMode", "enabled": false}
-type PatchEventData struct {
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
-}
 
 /*
 	{
@@ -100,13 +79,14 @@ func main() {
 		if !ok {
 			return
 		}
-		// Update the "database" (currently just in-memory cache)
-		var _, errorUpdateFlag = db.Exec(
-			"INSERT INTO flags (name, enabled, org_id) "+
-				"VALUES ($1, $2, $3) "+
-				"ON CONFLICT (org_id, name) DO UPDATE SET enabled = $2", patchData.Name, patchData.Enabled, orgId)
-		if errorUpdateFlag != nil {
-			fmt.Println("Database error:", errorUpdateFlag)
+
+		flag := Flag{Name: patchData.Name, Enabled: patchData.Enabled, OrgID: orgId}
+		result := db.Where("org_id = ? AND name = ?", orgId, patchData.Name).
+			Assign(Flag{Enabled: patchData.Enabled}).
+			FirstOrCreate(&flag)
+
+		if result.Error != nil {
+			fmt.Println("Database error:", result.Error)
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -188,27 +168,22 @@ func main() {
 }
 
 func sendAllFlagDataOnConnect(orgId string, w http.ResponseWriter, flusher http.Flusher) bool {
-	var rows, errorFindFlags = db.Query("SELECT name, enabled FROM flags WHERE org_id = $1", orgId)
-	if errorFindFlags != nil {
-		fmt.Println("Database error:", errorFindFlags) // Log for yourself
+	var flags []Flag
+	result := db.Where("org_id = ?", orgId).Find(&flags)
+	if result.Error != nil {
+		fmt.Println("Database error:", result.Error)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return false
 	}
-	defer rows.Close()
 
-	var flags []FlagData
-	for rows.Next() {
-		var flag FlagData
-		errReadRow := rows.Scan(&flag.Name, &flag.Enabled)
-		if errReadRow != nil {
-			fmt.Println("Error scanning row:", errReadRow)
-			return false
-		}
-		flags = append(flags, flag)
+	var flagData []FlagData
+	for _, item := range flags {
+		flagData = append(flagData, FlagData{Name: item.Name, Enabled: item.Enabled})
 	}
+
 	putData := PutEventData{
 		OrgId: orgId,
-		Flags: flags,
+		Flags: flagData,
 	}
 	jsonBytes, _ := json.Marshal(putData)
 	fmt.Fprintf(w, "event: put\n")
@@ -240,9 +215,6 @@ func getPatchEventData(w http.ResponseWriter, r *http.Request, orgId string) (Pa
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return patchData, false
 	}
-	if flagStore[orgId] == nil {
-		flagStore[orgId] = make(map[string]bool)
-	}
 	return patchData, true
 }
 
@@ -253,11 +225,11 @@ func checkAuth(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	var token = strings.TrimPrefix(authHeader, "Bearer ")
-	var orgId string
-	err := db.QueryRow("SELECT org_id FROM api_keys WHERE token = $1", token).Scan(&orgId)
-	if err != nil {
+	var apiKey ApiKey
+	result := db.Where("token = ?", token).First(&apiKey)
+	if result.Error != nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return "", false
 	}
-	return orgId, true
+	return apiKey.OrgID, true
 }
