@@ -77,7 +77,7 @@ func main() {
 	})
 
 	/*
-		Client sends a PUT request to /flags with a JSON body like this:
+		Client sends a PATCH request to /flags with a JSON body like this:
 		{"name": "darkMode", "enabled": true}
 	*/
 	http.HandleFunc("/flags", func(w http.ResponseWriter, r *http.Request) {
