@@ -1,12 +1,16 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
+
+	_ "github.com/lib/pq"
 )
 
 type FlagData struct {
@@ -41,17 +45,29 @@ type PatchEventData struct {
 	}
 */
 var flagStore = make(map[string]map[string]bool)
+var db *sql.DB
 
 func init() {
-	// init() runs automatically before main()
-	flagStore["orgId1"] = map[string]bool{
-		"orgId1_flag1": true,
-		"orgId1_flag2": true,
+	var databaseUrl = os.Getenv("DATABASE_URL")
+	var err error
+	db, err = sql.Open("postgres", databaseUrl)
+	if err != nil {
+		panic(err)
 	}
-	flagStore["orgId2"] = map[string]bool{
-		"orgId2_flag1": true,
-		"orgId2_flag2": true,
+	// Verify connection actually works
+	err = db.Ping()
+	if err != nil {
+		panic(err)
 	}
+	fmt.Println("Connected to database")
+	//flagStore["orgId1"] = map[string]bool{
+	//	"orgId1_flag1": true,
+	//	"orgId1_flag2": true,
+	//}
+	//flagStore["orgId2"] = map[string]bool{
+	//	"orgId2_flag1": true,
+	//	"orgId2_flag2": true,
+	//}
 }
 
 // This is a classic fan-out pattern: one producer (the /flags handler) broadcasts to many consumers (connected /stream clients).
@@ -217,13 +233,9 @@ func checkAuth(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	var token = strings.TrimPrefix(authHeader, "Bearer ")
-	// todo: check token against real database with orgId and tokens
-	var DB = map[string]string{
-		"orgId1_token": "orgId1",
-		"orgId2_token": "orgId2",
-	}
-	var orgId, exists = DB[token]
-	if !exists {
+	var orgId string
+	err := db.QueryRow("SELECT org_id FROM api_keys WHERE token = $1", token).Scan(&orgId)
+	if err != nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return "", false
 	}
